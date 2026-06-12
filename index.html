@@ -105,6 +105,10 @@ ul.blist li{margin-bottom:8px;font-size:.95rem;color:var(--ink-soft);}
 .report-actions{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:20px;}
 .save-note{font-size:.85rem;color:var(--good);background:var(--good-wash);border:1px solid #d8e4bf;border-radius:9px;padding:8px 14px;display:inline-block;}
 .save-note.warn{color:var(--warn);background:#fdf6ec;border-color:#f0d9b5;}
+.tool-note{display:none;font-size:.9rem;border-radius:10px;padding:11px 16px;margin:0 0 16px;}
+.tool-note.ok{display:block;color:var(--good);background:var(--good-wash);border:1px solid #d8e4bf;}
+.tool-note.err{display:block;color:var(--danger);background:var(--danger-wash);border:1px solid #f3c9c6;}
+.tool-note a{color:var(--accent);font-weight:600;}
 
 /* upgrades split screen */
 .up-head{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;background:var(--gold-wash);border:1.5px solid var(--gold-soft);border-radius:12px;padding:14px 20px;margin-bottom:18px;}
@@ -303,7 +307,12 @@ ul.blist li{margin-bottom:8px;font-size:.95rem;color:var(--ink-soft);}
 
     <!-- ============ 4 · VOCABULARY ============ -->
     <section class="screen" id="screen-vocab">
-      <div class="report-actions"><button class="ghost" type="button" onclick="printScreen('screen-vocab')">🖨 Print table</button></div>
+      <div class="report-actions">
+        <button class="ghost" type="button" onclick="printScreen('screen-vocab')">🖨 Print table</button>
+        <button class="ghost" type="button" id="vocab-export-btn">📤 Export to Google Sheet</button>
+        <button class="ghost" type="button" id="vocab-blooket-btn">🎮 Generate Blooket game file</button>
+      </div>
+      <div class="tool-note" id="vocab-note"></div>
       <h2>Vocabulary upgrade table</h2>
       <p class="lede" style="margin-bottom:16px">Each row swaps a word or phrase from the student's response for one a CEFR level higher — with everything a tutor needs to teach it.</p>
       <div class="table-scroll"><table class="vtable" id="vocab-table"></table></div>
@@ -311,7 +320,12 @@ ul.blist li{margin-bottom:8px;font-size:.95rem;color:var(--ink-soft);}
 
     <!-- ============ 5 · GRAMMAR ============ -->
     <section class="screen" id="screen-grammar">
-      <div class="report-actions"><button class="ghost" type="button" onclick="printScreen('screen-grammar')">🖨 Print table</button></div>
+      <div class="report-actions">
+        <button class="ghost" type="button" onclick="printScreen('screen-grammar')">🖨 Print table</button>
+        <button class="ghost" type="button" id="grammar-export-btn">📤 Export to Google Sheet</button>
+        <button class="ghost" type="button" id="grammar-blooket-btn">🎮 Generate Blooket game file</button>
+      </div>
+      <div class="tool-note" id="grammar-note"></div>
       <h2>Grammar upgrade table</h2>
       <p class="lede" style="margin-bottom:16px">Each row lifts a structure from the student's response one CEFR level higher, names the grammar topic, and gives a lesson-ready improvement path.</p>
       <div class="table-scroll"><table class="vtable" id="grammar-table"></table></div>
@@ -730,6 +744,62 @@ function renderGrammarTable(){
     '<td><ol class="mini-list" style="padding-left:18px">'+g.steps.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ol></td></tr>'
   )).join('');
   $('grammar-table').innerHTML = head + '<tbody>' + (body || '<tr><td colspan="5">No grammar upgrades were catalogued.</td></tr>') + '</tbody>';
+}
+
+/* -------- export to Google Sheet & Blooket generation -------- */
+['vocab','grammar'].forEach(kind => {
+  $(kind+'-export-btn').addEventListener('click', () => exportTable(kind));
+  $(kind+'-blooket-btn').addEventListener('click', () => genBlooket(kind));
+});
+function toolNote(kind, cls, html){
+  const n = $(kind+'-note');
+  n.className = 'tool-note ' + cls;
+  n.innerHTML = html;
+}
+function tableData(kind){
+  return kind === 'vocab' ? current.data.vocabUpgrades : current.data.grammarUpgrades;
+}
+async function exportTable(kind){
+  if (!current) return;
+  const rows = tableData(kind);
+  if (!rows.length) return toolNote(kind, 'err', 'There are no rows to export.');
+  const btn = $(kind+'-export-btn');
+  btn.disabled = true;
+  try {
+    loading(true, 'Creating Google Sheet…', 'Writing the ' + kind + ' upgrade table to a new spreadsheet in your Drive.');
+    const out = await api({ action:'export_table', kind:kind, name:(current.meta&&current.meta.name)||'Student', rows:rows });
+    loading(false);
+    toolNote(kind, 'ok', '✓ Exported ' + out.rows + ' rows → <a href="'+esc(out.url)+'" target="_blank" rel="noopener">'+esc(out.title)+'</a>');
+  } catch(err){
+    loading(false);
+    toolNote(kind, 'err', 'Export failed: ' + esc(err.message));
+  }
+  btn.disabled = false;
+}
+async function genBlooket(kind){
+  if (!current) return;
+  const items = tableData(kind);
+  if (!items.length) return toolNote(kind, 'err', 'There are no upgrade items to build questions from.');
+  const btn = $(kind+'-blooket-btn');
+  btn.disabled = true;
+  try {
+    loading(true, 'Writing 50 Blooket questions…',
+      'Claude is building ' + (kind==='vocab' ? 'vocabulary' : 'grammar') + ' MCQs themed to the essay prompt at the upgrade level. This can take a minute.');
+    const out = await api({
+      action:'blooket', kind:kind,
+      name:(current.meta&&current.meta.name)||'Student',
+      targetLevel: current.data.upgrade.targetLevel,
+      promptText: (current.meta&&current.meta.prompt)||'',
+      items: items
+    });
+    loading(false);
+    toolNote(kind, 'ok', '✓ ' + out.count + ' questions ready → <a href="'+esc(out.url)+'" target="_blank" rel="noopener">'+esc(out.title)+'</a>' +
+      '<br><span style="color:var(--ink-faint);font-size:.82rem">Columns: Question Text · Answer Time Limit (20s) · Correct Answer · Incorrect Answers 1–3. Download as CSV from the Sheet to import into Blooket.</span>');
+  } catch(err){
+    loading(false);
+    toolNote(kind, 'err', 'Blooket generation failed: ' + esc(err.message));
+  }
+  btn.disabled = false;
 }
 
 })();
